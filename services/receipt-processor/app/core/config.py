@@ -21,9 +21,11 @@ class Settings(BaseSettings):
     supabase_receipts_table: str = "receipts"
     supabase_receipt_items_table: str = "receipt_items"
 
-    ocr_provider: Literal["mock", "google_vision", "qwen_vl"] = "mock"
+    ocr_provider: Literal["mock", "google_vision", "qwen_vl", "bedrock"] = "mock"
     ocr_timeout_seconds: float = 20
     ocr_max_retries: int = 2
+    aws_region: str = "eu-west-2"
+    bedrock_ocr_model: str = "eu.amazon.nova-lite-v1:0"
     qwen_api_key: str = ""
     qwen_base_url: str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
     qwen_model: str = "qwen-vl-max"

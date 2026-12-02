@@ -311,9 +311,105 @@ class QwenVLOCRProvider:
                 "Qwen OCR returned layout coordinates instead of receipt text"
             )
 
+class BedrockOCRProvider:
+    """Amazon Bedrock vision OCR provider using boto3 Converse API."""
+
+    name = "bedrock"
+
+    def __init__(
+        self,
+        region_name: str,
+        model_id: str,
+        timeout_seconds: float,
+        max_retries: int,
+    ) -> None:
+        self.region_name = region_name
+        self.model_id = model_id
+        self.timeout_seconds = timeout_seconds
+        self.max_retries = max_retries
+
+    async def extract_text(self, content: bytes, mime_type: str) -> OCRResult:
+        started = time.perf_counter()
+
+        if mime_type not in {"image/jpeg", "image/png", "image/webp"}:
+            return OCRResult(
+                provider_name=self.name,
+                duration_ms=0,
+                error="Bedrock OCR supports JPG, PNG, and WEBP uploads",
+            )
+
+        for attempt in range(self.max_retries + 1):
+            try:
+                raw_text = await asyncio.wait_for(
+                    asyncio.to_thread(self._extract_text_sync, content, mime_type),
+                    timeout=self.timeout_seconds,
+                )
+                return OCRResult(
+                    raw_text=raw_text,
+                    provider_name=self.name,
+                    duration_ms=int((time.perf_counter() - started) * 1000),
+                    metadata={
+                        "mime_type": mime_type,
+                        "attempt": attempt + 1,
+                        "model": self.model_id,
+                    },
+                )
+            except TimeoutError:
+                logger.warning("ocr_provider_timeout provider=%s attempt=%s", self.name, attempt + 1)
+                if attempt >= self.max_retries:
+                    return OCRResult(
+                        provider_name=self.name,
+                        duration_ms=int((time.perf_counter() - started) * 1000),
+                        error="Bedrock OCR provider timed out",
+                    )
+                await asyncio.sleep(0.2 * (attempt + 1))
+            except Exception as exc:  # pragma: no cover - defensive provider boundary
+                if attempt >= self.max_retries:
+                    raise ExternalProviderError("Bedrock OCR failed") from exc
+                await asyncio.sleep(0.2 * (attempt + 1))
+
+        return OCRResult(
+            provider_name=self.name,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            error="Bedrock OCR provider failed",
+        )
+
+    def _extract_text_sync(self, content: bytes, mime_type: str) -> str:
+        import boto3
+
+        client = boto3.client("bedrock-runtime", region_name=self.region_name)
+        img_format = mime_type.split("/")[-1].replace("jpg", "jpeg")
+        prompt = (
+            "Read this receipt image and transcribe all visible text line by line. "
+            "Keep each product and its price in visual order; do not merge or reorder lines. "
+            "Preserve merchant names, dates, item names, subtotal, tax, total, "
+            "currency symbols, and payment details. Return only plain text."
+        )
+        response = client.converse(
+            modelId=self.model_id,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {"image": {"format": img_format, "source": {"bytes": content}}},
+                        {"text": prompt},
+                    ],
+                }
+            ],
+            inferenceConfig={"temperature": 0.0, "maxTokens": 1024},
+        )
+        return response["output"]["message"]["content"][0]["text"].strip()
+
 
 def create_ocr_provider(settings: Settings) -> OCRProvider:
     """Create the configured OCR provider."""
+    if settings.ocr_provider == "bedrock":
+        return BedrockOCRProvider(
+            region_name=getattr(settings, "aws_region", "eu-west-2"),
+            model_id=getattr(settings, "bedrock_ocr_model", "eu.amazon.nova-lite-v1:0"),
+            timeout_seconds=settings.ocr_timeout_seconds,
+            max_retries=settings.ocr_max_retries,
+        )
     if settings.ocr_provider == "google_vision":
         return GoogleVisionOCRProvider(settings.ocr_timeout_seconds, settings.ocr_max_retries)
     if settings.ocr_provider == "qwen_vl":
